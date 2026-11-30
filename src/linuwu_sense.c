@@ -690,6 +690,15 @@ static const struct dmi_system_id acer_quirks[] __initconst = {
          .driver_data = &quirk_acer_nitro_an515_58,
     },
     {
+         .callback = dmi_matched,
+         .ident = "Acer Nitro AN515-55",
+         .matches = {
+             DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
+             DMI_MATCH(DMI_PRODUCT_NAME, "Nitro AN515-55"),
+         },
+         .driver_data = &quirk_acer_nitro_an515_58,
+    },
+    {
         .callback = dmi_matched,
         .ident = "Acer Nitro ANV15-41",
         .matches = {
