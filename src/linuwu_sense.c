@@ -578,6 +578,10 @@ static struct quirk_entry quirk_acer_nitro = {
     .nitro_sense = 1,
 };
 
+static struct quirk_entry quirk_acer_nitro_anv15_52 = {
+    .nitro_sense = 1,
+};
+
 static struct quirk_entry quirk_acer_predator_v4 = {
     .predator_v4 = 1,
 };
@@ -706,6 +710,15 @@ static const struct dmi_system_id acer_quirks[] __initconst = {
             DMI_MATCH(DMI_PRODUCT_NAME, "Nitro ANV15-51"),
         },
         .driver_data = &quirk_acer_nitro,
+    },
+    {
+        .callback = dmi_matched,
+        .ident = "Acer Nitro ANV15-52",
+        .matches = {
+            DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
+            DMI_MATCH(DMI_PRODUCT_NAME, "Nitro ANV15-52"),
+        },
+        .driver_data = &quirk_acer_nitro_anv15_52,
     },
     {
         .callback = dmi_matched,
