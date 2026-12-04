@@ -464,6 +464,8 @@ struct quirk_entry
     u8 nitro_sense;
     u8 four_zone_kb;
     u8 back_logo; /* back lid logo/lightbar present */
+    u8 kb_zone_arm; /* the keyboard zones must be switched on at probe */
+    u8 kb_ec_brightness; /* single-colour keyboard: brightness is set through the EC */
 };
 
 static struct quirk_entry *quirks;
@@ -566,6 +568,13 @@ static struct quirk_entry quirk_acer_nitro_an16_41 = {
 static struct quirk_entry quirk_acer_nitro_an16_43 = {
     .nitro_v4 = 1,
     .four_zone_kb = 1,
+};
+
+static struct quirk_entry quirk_acer_nitro_an515_57 = {
+    .nitro_v4 = 1,
+    .four_zone_kb = 1,
+    .kb_zone_arm = 1,
+    .kb_ec_brightness = 1,
 };
 
  static struct quirk_entry quirk_acer_nitro_an515_58 = {
@@ -688,6 +697,15 @@ static const struct dmi_system_id acer_quirks[] __initconst = {
              DMI_MATCH(DMI_PRODUCT_NAME, "Nitro AN515-46"),
          },
          .driver_data = &quirk_acer_nitro_an515_58,
+    },
+    {
+        .callback = dmi_matched,
+        .ident = "Acer Nitro AN515-57",
+        .matches = {
+            DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
+            DMI_MATCH(DMI_PRODUCT_NAME, "Nitro AN515-57"),
+        },
+        .driver_data = &quirk_acer_nitro_an515_57,
     },
     {
         .callback = dmi_matched,
@@ -3995,6 +4013,28 @@ struct get_four_zoned_kb_output
     u8 gmOutput[15];
 } __packed;
 
+/*
+ * Single-colour keyboards ignore the brightness of SET_GAMING_KB_BACKLIGHT.
+ * The EC takes it in bits 32-39 of the backlight timeout call (0x88402),
+ * only in the Fn+F9/F10 steps of 25: any other value is stored as 50.
+ */
+static void set_kb_ec_brightness(int brightness)
+{
+    acpi_status status;
+    u64 result;
+
+    if (brightness)
+        brightness = max(DIV_ROUND_CLOSEST(brightness, 25) * 25, 25);
+
+    status = WMI_apgeaction_execute_u64(ACER_WMID_GET_FUNCTION, 0x88401, &result);
+    if (ACPI_SUCCESS(status))
+        status = WMI_apgeaction_execute_u64(ACER_WMID_SET_FUNCTION,
+                                            0x88402 | (result & 0xFF0000000000) | ((u64)brightness << 32),
+                                            &result);
+    if (ACPI_FAILURE(status))
+        pr_err("Error setting keyboard brightness: %s\n", acpi_format_exception(status));
+}
+
 static acpi_status set_kb_status(int mode, int speed, int brightness,
                                  int direction, int red, int green, int blue)
 {
@@ -4035,7 +4075,34 @@ static acpi_status set_kb_status(int mode, int speed, int brightness,
     }
 
     kfree(obj);
+
+    if (quirks->kb_ec_brightness)
+        set_kb_ec_brightness(brightness);
+
     return status;
+}
+
+/*
+ * Some four-zone models keep the keyboard LED zones off until the gaming
+ * system info has been polled and all four zones are switched on with
+ * SET_GAMING_LED. Colours written before that are stored but not shown.
+ */
+#define ACER_GAMING_KBL_SET_ON BIT(3)
+#define ACER_GAMING_KBL_SET_ALL_ZONES GENMASK_ULL(43, 40)
+
+static void gaming_kb_arm_zones(void)
+{
+    acpi_status status;
+
+    status = WMI_gaming_execute_u64(ACER_WMID_GET_GAMING_SYS_INFO_METHODID, 0, NULL);
+    if (ACPI_FAILURE(status))
+        pr_err("Error polling gaming system info: %s\n", acpi_format_exception(status));
+
+    status = WMI_gaming_execute_u64(ACER_WMID_SET_GAMING_LED_METHODID,
+                                    ACER_GAMING_KBL_SET_ON | ACER_GAMING_KBL_SET_ALL_ZONES,
+                                    NULL);
+    if (ACPI_FAILURE(status))
+        pr_err("Error enabling four-zone keyboard LEDs: %s\n", acpi_format_exception(status));
 }
 
 static acpi_status get_kb_status(struct get_four_zoned_kb_output *out)
@@ -4767,6 +4834,8 @@ static int acer_platform_probe(struct platform_device *device)
         err = sysfs_create_group(&device->dev.kobj, &four_zoned_kb_attr_group);
         if (err)
             goto error_four_zone;
+        if (quirks->kb_zone_arm)
+            gaming_kb_arm_zones();
         four_zone_kb_state_load();
      }
 
