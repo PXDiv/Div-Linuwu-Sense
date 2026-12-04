@@ -465,6 +465,7 @@ struct quirk_entry
     u8 four_zone_kb;
     u8 back_logo; /* back lid logo/lightbar present */
     u8 kb_zone_arm; /* the keyboard zones must be switched on at probe */
+    u8 kb_ec_brightness; /* single-colour keyboard: brightness is set through the EC */
 };
 
 static struct quirk_entry *quirks;
@@ -573,6 +574,7 @@ static struct quirk_entry quirk_acer_nitro_an515_57 = {
     .nitro_v4 = 1,
     .four_zone_kb = 1,
     .kb_zone_arm = 1,
+    .kb_ec_brightness = 1,
 };
 
  static struct quirk_entry quirk_acer_nitro_an515_58 = {
@@ -4011,6 +4013,28 @@ struct get_four_zoned_kb_output
     u8 gmOutput[15];
 } __packed;
 
+/*
+ * Single-colour keyboards ignore the brightness of SET_GAMING_KB_BACKLIGHT.
+ * The EC takes it in bits 32-39 of the backlight timeout call (0x88402),
+ * only in the Fn+F9/F10 steps of 25: any other value is stored as 50.
+ */
+static void set_kb_ec_brightness(int brightness)
+{
+    acpi_status status;
+    u64 result;
+
+    if (brightness)
+        brightness = max(DIV_ROUND_CLOSEST(brightness, 25) * 25, 25);
+
+    status = WMI_apgeaction_execute_u64(ACER_WMID_GET_FUNCTION, 0x88401, &result);
+    if (ACPI_SUCCESS(status))
+        status = WMI_apgeaction_execute_u64(ACER_WMID_SET_FUNCTION,
+                                            0x88402 | (result & 0xFF0000000000) | ((u64)brightness << 32),
+                                            &result);
+    if (ACPI_FAILURE(status))
+        pr_err("Error setting keyboard brightness: %s\n", acpi_format_exception(status));
+}
+
 static acpi_status set_kb_status(int mode, int speed, int brightness,
                                  int direction, int red, int green, int blue)
 {
@@ -4051,6 +4075,10 @@ static acpi_status set_kb_status(int mode, int speed, int brightness,
     }
 
     kfree(obj);
+
+    if (quirks->kb_ec_brightness)
+        set_kb_ec_brightness(brightness);
+
     return status;
 }
 
