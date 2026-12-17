@@ -352,7 +352,7 @@ struct hotkey_function_type_aa
 #define ACER_CAP_PREDATOR_SENSE BIT(12)
 #define ACER_CAP_NITRO_SENSE BIT(13)
 #define ACER_CAP_NITRO_SENSE_V4 BIT(14)
-#define ACER_CAP_BACK_LOGO BIT(15) /* PHN16-72 back lid logo/lightbar */
+#define ACER_CAP_BACK_LOGO BIT(15) /* PHN16-72 back lid logo/lightbar, PH16-71 rear light bar */
 
 /*
  * Interface type flags
@@ -464,6 +464,7 @@ struct quirk_entry
     u8 nitro_sense;
     u8 four_zone_kb;
     u8 back_logo; /* back lid logo/lightbar present */
+    u8 rear_light_bar; /* three-part rear light bar, set with the unified methods */
 };
 
 static struct quirk_entry *quirks;
@@ -493,7 +494,7 @@ static void __init set_quirks(void)
                                  ACER_CAP_NITRO_SENSE_V4;
     }
 
-    if (quirks->back_logo) {
+    if (quirks->back_logo || quirks->rear_light_bar) {
         interface->capability |= ACER_CAP_BACK_LOGO;
     }
 
@@ -551,6 +552,11 @@ static struct quirk_entry quirk_acer_predator_phn16_72 = {
     .predator_v4 = 1,
     .four_zone_kb = 1,
     .back_logo = 1,
+};
+
+static struct quirk_entry quirk_acer_predator_ph16_71 = {
+    .predator_v4 = 1,
+    .rear_light_bar = 1,
 };
 
 static struct quirk_entry quirk_acer_nitro_an16_41 = {
@@ -849,7 +855,7 @@ static const struct dmi_system_id acer_quirks[] __initconst = {
             DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
             DMI_MATCH(DMI_PRODUCT_NAME, "Predator PH16-71"),
         },
-        .driver_data = &quirk_acer_predator_v4,
+        .driver_data = &quirk_acer_predator_ph16_71,
     },
     {
         .callback = dmi_matched,
@@ -4548,6 +4554,36 @@ static acpi_status set_logo_status(u8 enabled, u8 brightness,
     return status;
 }
 
+/*
+ * PH16-71 rear light bar: the unified setter takes static mode and the
+ * brightness, then each of the three parts gets its color.
+ */
+static acpi_status set_light_bar_status(u8 brightness, u8 red, u8 green, u8 blue)
+{
+    /* mode (static), speed, brightness, 0, direction, color, 3, select LB */
+    u8 bar_input[16] = {0, 3, brightness, 0, 1, red, green, blue, 3, 2};
+    static const u8 parts[] = {1, 2, 4};
+    struct acpi_buffer input = {
+        (acpi_size)sizeof(bar_input), (void *)bar_input
+    };
+    struct acpi_buffer output = {ACPI_ALLOCATE_BUFFER, NULL};
+    acpi_status status;
+    int i;
+
+    status = wmi_evaluate_method(WMID_GUID4, 0,
+                                 ACER_WMID_SET_GAMING_KB_BACKLIGHT_METHODID,
+                                 &input, &output);
+    kfree(output.pointer);
+
+    for (i = 0; ACPI_SUCCESS(status) && i < ARRAY_SIZE(parts); i++)
+        status = WMI_gaming_execute_u64(ACER_WMID_SET_GAMING_RGB_KB_METHODID,
+                                        (u64)parts[i] << 40 | 8ULL << 32 |
+                                        (u64)blue << 24 | (u64)green << 16 |
+                                        (u64)red << 8, NULL);
+
+    return status;
+}
+
 static acpi_status get_logo_status(struct back_logo_state *state)
 {
     u8 selector = 1;
@@ -4564,6 +4600,9 @@ static acpi_status get_logo_status(struct back_logo_state *state)
     struct get_four_zoned_kb_output *unified_state;
     union acpi_object *obj;
     acpi_status status;
+
+    if (quirks->rear_light_bar)
+        goto unified;
 
     status = wmi_evaluate_method(WMID_GUID4, 0,
                                  ACER_WMID_GET_BACK_LOGO_METHODID,
@@ -4582,6 +4621,7 @@ static acpi_status get_logo_status(struct back_logo_state *state)
     }
     kfree(obj);
 
+unified:
     /* Fall back to the unified getter if the dedicated getter is absent. */
     status = wmi_evaluate_method(WMID_GUID4, 0,
                                  ACER_WMID_GET_GAMING_KB_BACKLIGHT_METHODID,
@@ -4602,7 +4642,9 @@ static acpi_status get_logo_status(struct back_logo_state *state)
     state->green = unified_state->gmOutput[6];
     state->blue = unified_state->gmOutput[7];
     state->brightness = unified_state->gmOutput[2];
-    state->enabled = unified_state->gmOutput[0];
+    /* On the PH16-71 this byte is the mode (0 = static), not an enable flag. */
+    state->enabled = quirks->rear_light_bar ? state->brightness > 0
+                                            : unified_state->gmOutput[0];
     kfree(obj);
 
     return AE_OK;
@@ -4682,8 +4724,11 @@ static ssize_t back_logo_store(struct device *dev,
     if (enable == 0)
         brightness = 0;
 
-    status = set_logo_status((u8)enable, (u8)brightness,
-                             rgb[0], rgb[1], rgb[2]);
+    if (quirks->rear_light_bar)
+        status = set_light_bar_status((u8)brightness, rgb[0], rgb[1], rgb[2]);
+    else
+        status = set_logo_status((u8)enable, (u8)brightness,
+                                 rgb[0], rgb[1], rgb[2]);
     if (ACPI_FAILURE(status))
         return -ENODEV;
     return count;
