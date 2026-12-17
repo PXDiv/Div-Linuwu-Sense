@@ -22,6 +22,15 @@ make install
 ```
 The make command will remove the current acer_wmi module and load the patched version.
 
+### Surviving kernel updates (DKMS)
+If [DKMS](https://github.com/dkms-project/dkms) is installed, `make install` registers the module with it, and it is rebuilt automatically every time a new kernel is installed. Without DKMS the module is installed for the running kernel only, and `make install` has to be run again after each kernel update.
+```bash
+sudo apt install dkms        # Debian/Ubuntu
+sudo pacman -S dkms          # Arch
+sudo dnf install dkms        # Fedora
+```
+Check it with `dkms status linuwu_sense`. To force the old single-kernel install, use `make install USE_DKMS=0`.
+
 To Uninstall:
 ```bash
 make uninstall
@@ -251,9 +260,27 @@ The `four_zone_mode` controls advanced RGB effects for your keyboard, requiring 
     - `0`: Blue (black for Neon)
  
 The thermal and fan profiles will be saved and loaded on each reboot, ensuring that the settings remain persistent across restarts.
+
+### Back Logo / Lightbar (PHN16-72)
+
+Supported PHN16-72 systems expose the rear logo/lightbar control at:
+
+`/sys/module/linuwu_sense/drivers/platform:acer-wmi/acer-wmi/back_logo/color`
+
+The value format is `RRGGBB,brightness,enable`, where brightness is `0-100`
+and enable is `0` or `1`. If enable is omitted, a non-zero brightness enables
+the lightbar.
+
+Set the color to cyan at full brightness:
+
+`echo 00ffcc,100,1 | sudo tee /sys/module/linuwu_sense/drivers/platform:acer-wmi/acer-wmi/back_logo/color`
+
+Read the current state:
+
+`cat /sys/module/linuwu_sense/drivers/platform:acer-wmi/acer-wmi/back_logo/color`
+
 ## GUI:
 - [Div Acer Manager Max By PXDiv](https://github.com/PXDiv/Div-Acer-Manager-Max)
 
 ## License
 GNU General Public License v3
-
