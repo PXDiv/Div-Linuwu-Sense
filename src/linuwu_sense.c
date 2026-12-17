@@ -3886,8 +3886,8 @@ static ssize_t predator_backlight_timeout_show(struct device *dev, struct device
         return -ENODEV;
     }
     pr_info("backlight_timeout get status: %llu\n", result);
-    return sprintf(buf, "%d\n", result == 0x1E0000080000 ? 1 : result == 0x80000 ? 0
-                                                                                 : -1);
+    /* bits 40-47: timeout (0x1E when enabled), bits 32-39: current keyboard brightness */
+    return sprintf(buf, "%d\n", (result >> 40) & 0xFF ? 1 : 0);
 }
 
 static ssize_t predator_backlight_timeout_store(struct device *dev, struct device_attribute *attr, const char *buf, size_t count)
@@ -3900,7 +3900,14 @@ static ssize_t predator_backlight_timeout_store(struct device *dev, struct devic
     if ((val != 0) && (val != 1))
         return -EINVAL;
     pr_info("bascklight_timeout set value: %d\n", val);
-    status = WMI_apgeaction_execute_u64(ACER_WMID_SET_FUNCTION, val == 1 ? 0x1E0000088402 : 0x88402, &result);
+    /* Keep the current keyboard brightness (bits 32-39), or the keyboard turns off */
+    status = WMI_apgeaction_execute_u64(ACER_WMID_GET_FUNCTION, 0x88401, &result);
+    if (ACPI_FAILURE(status))
+    {
+        pr_err("Error getting backlight_timeout status: %s\n", acpi_format_exception(status));
+        return -ENODEV;
+    }
+    status = WMI_apgeaction_execute_u64(ACER_WMID_SET_FUNCTION, (val == 1 ? 0x1E0000088402 : 0x88402) | (result & 0xFF00000000), &result);
     if (ACPI_FAILURE(status))
     {
         pr_err("Error setting backlight_timeout status: %s\n", acpi_format_exception(status));
