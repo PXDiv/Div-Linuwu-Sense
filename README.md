@@ -261,9 +261,9 @@ The `four_zone_mode` controls advanced RGB effects for your keyboard, requiring 
  
 The thermal and fan profiles will be saved and loaded on each reboot, ensuring that the settings remain persistent across restarts.
 
-### Back Logo / Lightbar (PHN16-72)
+### Back Logo / Lightbar (PHN16-72, PH16-71)
 
-Supported PHN16-72 systems expose the rear logo/lightbar control at:
+Supported PHN16-72 and PH16-71 systems expose the rear logo/lightbar control at:
 
 `/sys/module/linuwu_sense/drivers/platform:acer-wmi/acer-wmi/back_logo/color`
 
