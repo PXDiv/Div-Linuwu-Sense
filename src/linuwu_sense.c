@@ -43,6 +43,7 @@
 #include <linux/input/sparse-keymap.h>
 #include <acpi/video.h>
 #include <linux/hwmon.h>
+#include <linux/hid.h>
 #include <linux/fs.h>
 #include <linux/hex.h>
 #include <linux/units.h>
@@ -464,6 +465,7 @@ struct quirk_entry
     u8 nitro_sense;
     u8 four_zone_kb;
     u8 back_logo; /* back lid logo/lightbar present */
+    u8 hid_mode_key; /* mode key reported by the 1025:174B HID device, not WMI */
 };
 
 static struct quirk_entry *quirks;
@@ -600,6 +602,11 @@ static struct quirk_entry quirk_acer_nitro_v4 = {
     
 };
 
+static struct quirk_entry quirk_acer_nitro_anv16_42 = {
+    .nitro_v4 = 1,
+    .hid_mode_key = 1,
+};
+
 static struct quirk_entry quirk_acer_nitro_an517_54 = {
     .nitro_v4 = 1,
     .four_zone_kb = 1,
@@ -670,6 +677,15 @@ static const struct dmi_system_id acer_quirks[] __initconst = {
             DMI_MATCH(DMI_PRODUCT_NAME, "Nitro AN16-41"),
         },
         .driver_data = &quirk_acer_nitro_an16_41,
+    },
+    {
+        .callback = dmi_matched,
+        .ident = "Acer Nitro ANV16-42",
+        .matches = {
+            DMI_MATCH(DMI_SYS_VENDOR, "Acer"),
+            DMI_MATCH(DMI_PRODUCT_NAME, "Nitro ANV16-42"),
+        },
+        .driver_data = &quirk_acer_nitro_anv16_42,
     },
     {
          .callback = dmi_matched,
@@ -5039,6 +5055,81 @@ static int acer_wmi_hwmon_init(void)
     return 0;
 }
 
+/*
+ * On some models (Nitro ANV16-42) the EC reports the mode key on an I2C HID
+ * device instead of raising a WMI event, so handle it here. The same device
+ * carries the NitroSense key (04 81 ff), which user space reads from hidraw:
+ * reports are always passed on.
+ */
+#define ACER_HID_KEYS_VENDOR 0x1025
+#define ACER_HID_KEYS_PRODUCT 0x174b
+#define ACER_HID_KEYS_REPORT_ID 0x04
+#define ACER_HID_KEYS_MODE 0x85
+
+static void acer_hid_mode_key_work_fn(struct work_struct *work)
+{
+    int err = acer_thermal_profile_change();
+
+    if (err)
+        pr_warn("Mode key: failed to change thermal profile: %d\n", err);
+}
+static DECLARE_WORK(acer_hid_mode_key_work, acer_hid_mode_key_work_fn);
+
+static int acer_hid_keys_raw_event(struct hid_device *hdev, struct hid_report *report,
+                                   u8 *data, int size)
+{
+    /* One report per press, none on release. WMI calls sleep, so defer. */
+    if (size == 3 && data[0] == ACER_HID_KEYS_REPORT_ID &&
+        data[1] == ACER_HID_KEYS_MODE && data[2] == 0xff)
+        schedule_work(&acer_hid_mode_key_work);
+
+    return 0;
+}
+
+static int acer_hid_keys_probe(struct hid_device *hdev, const struct hid_device_id *id)
+{
+    int err;
+
+    err = hid_parse(hdev);
+    if (err)
+        return err;
+
+    err = hid_hw_start(hdev, HID_CONNECT_DEFAULT);
+    if (err)
+        return err;
+
+    /* Keep the device open, so the key works without a hidraw reader */
+    err = hid_hw_open(hdev);
+    if (err)
+        hid_hw_stop(hdev);
+
+    return err;
+}
+
+static void acer_hid_keys_remove(struct hid_device *hdev)
+{
+    hid_hw_close(hdev);
+    hid_hw_stop(hdev);
+    cancel_work_sync(&acer_hid_mode_key_work);
+}
+
+/*
+ * No MODULE_DEVICE_TABLE on purpose: the driver is only registered on models
+ * with the hid_mode_key quirk, and must not be loaded because of this device.
+ */
+static const struct hid_device_id acer_hid_keys_ids[] = {
+    {HID_I2C_DEVICE(ACER_HID_KEYS_VENDOR, ACER_HID_KEYS_PRODUCT)},
+    {}};
+
+static struct hid_driver acer_hid_keys_driver = {
+    .name = "linuwu_sense_keys",
+    .id_table = acer_hid_keys_ids,
+    .probe = acer_hid_keys_probe,
+    .remove = acer_hid_keys_remove,
+    .raw_event = acer_hid_keys_raw_event,
+};
+static bool acer_hid_keys_registered;
+
 static int __init acer_wmi_init(void)
 {
     int err;
@@ -5216,6 +5307,16 @@ static int __init acer_wmi_init(void)
     /* Override any initial settings with values from the commandline */
     acer_commandline_init();
 
+    if (quirks->hid_mode_key && platform_profile_support)
+    {
+        /* Not fatal: everything else works without the mode key */
+        err = hid_register_driver(&acer_hid_keys_driver);
+        if (err)
+            pr_warn("Unable to register the mode key driver: %d\n", err);
+        else
+            acer_hid_keys_registered = true;
+    }
+
     return 0;
 
 error_device_add:
@@ -5233,6 +5334,9 @@ error_platform_register:
 
 static void __exit acer_wmi_exit(void)
 {
+    if (acer_hid_keys_registered)
+        hid_unregister_driver(&acer_hid_keys_driver);
+
     if (wmi_has_guid(ACERWMID_EVENT_GUID))
         acer_wmi_input_destroy();
 
